@@ -7,8 +7,9 @@ const OWNER_EMAIL=(process.env.EMAIL||'').trim().toLowerCase();
 const OWNER_PASSWORD=String(process.env.PASSWORD||'');
 const newSecret=()=>Buffer.from(crypto.randomBytes(20)).toString('base64url');
 const codeAt=()=>'';
-const ensureOwner=()=>{if(!OWNER_EMAIL||!OWNER_PASSWORD)return;const e=db.prepare('SELECT id FROM owners WHERE email=?').get(OWNER_EMAIL);if(e){db.prepare('UPDATE owners SET pw=?,name=?,role=?,active=1 WHERE email=?').run(hash(OWNER_PASSWORD),'Owner','owner',OWNER_EMAIL);return}db.prepare('INSERT INTO owners(email,name,role,pw,totp,totp_on,last_step,active) VALUES(?,?,?,?,?,?,?,?)').run(OWNER_EMAIL,'Owner','owner',hash(OWNER_PASSWORD),newSecret(),1,0,1)};
-if(OWNER_PASSWORD&&OWNER_PASSWORD.length<12){const m='Owner PASSWORD in .env is shorter than 12 characters. Use a long passphrase.';if(SEC.PROD)throw new Error(m);console.warn('WARNING: '+m)}
+const ensureOwner=()=>{if(!OWNER_EMAIL||!OWNER_PASSWORD||(WEAK&&SEC.PROD))return;const e=db.prepare('SELECT id FROM owners WHERE email=?').get(OWNER_EMAIL);if(e){db.prepare('UPDATE owners SET pw=?,name=?,role=?,active=1 WHERE email=?').run(hash(OWNER_PASSWORD),'Owner','owner',OWNER_EMAIL);return}db.prepare('INSERT INTO owners(email,name,role,pw,totp,totp_on,last_step,active) VALUES(?,?,?,?,?,?,?,?)').run(OWNER_EMAIL,'Owner','owner',hash(OWNER_PASSWORD),newSecret(),1,0,1)};
+// a short owner PASSWORD must never take the whole site down (that was Cloudflare error 1101): only the owners' console refuses to sign in until it is 12+ characters
+const WEAK=!!(OWNER_PASSWORD&&OWNER_PASSWORD.length<12);if(WEAK)console.warn('WARNING: Owner PASSWORD is shorter than 12 characters. Use a long passphrase.'+(SEC.PROD?' The owners console sign-in is disabled until you do.':''));
 ensureOwner();
 // ---- tamper-evident log: every row carries the hash of the one before; the table refuses UPDATE and DELETE
 const hOf=(prev,r)=>crypto.createHash('sha256').update([prev,r.at,r.owner_id,r.owner_name,r.action,r.school_id,r.detail].join('|')).digest('hex');
@@ -25,6 +26,7 @@ const sess=(res,o,stage='full')=>{const t=crypto.randomBytes(32).toString('hex')
 R.post('/login',async(req,res)=>{const{email='',password=''}=req.body,e=String(email).trim().toLowerCase(),k='ow'+req.ip+e,ka='owa'+e;
  // lockouts: 5 wrong tries per address+email, and 10 per email from anywhere, each for 15 minutes
  if(SEC.hit('owi'+req.ip,40,9e5)||(att[k]||0)>=5||(att[ka]||0)>=10)return E(res,429,'many');
+ if(WEAK&&SEC.PROD)return E(res,403,'weakpw');
  const ok=OWNER_EMAIL&&OWNER_PASSWORD&&SEC.same(e,OWNER_EMAIL)&SEC.same(password,OWNER_PASSWORD)?true:false;   // bitwise &: both compared, always
  const o=ok?db.prepare('SELECT * FROM owners WHERE email=? AND active=1').get(OWNER_EMAIL):null;
  if(!o){att[k]=(att[k]||0)+1;att[ka]=(att[ka]||0)+1;setTimeout(()=>{delete att[k];delete att[ka]},9e5).unref();
